@@ -254,6 +254,7 @@ def test_password_gate_hides_everything_until_the_right_password(stored, monkeyp
     at = run(None)
     ok(at)
     assert at.title[0].value == "SmartDoc AI" and not at.tabs and not at.sidebar.text_input
+    assert any("Forgot password?" in e.label and "Secrets" in "".join(m.value for m in e.markdown) for e in at.expander)
     _unlock(at, "wrong")
     assert any("not correct" in e.value for e in at.error) and not at.tabs
     _unlock(at, "open-sesame")

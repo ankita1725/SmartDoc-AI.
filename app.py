@@ -106,6 +106,10 @@ def _env_password_gate(required: str) -> bool:
             st.rerun()
         time.sleep(1)  # slow down guessing
         st.error("That password is not correct.")
+    with st.expander("Forgot password?"):
+        st.write("This app's password is stored in its settings, not in the app. The owner can look it up or "
+                 "change it: open the app on Streamlit, click **Manage app**, then **⋮ > Settings > Secrets**, "
+                 "and edit the line `SMARTDOC_PASSWORD`. If you are not the owner, ask them for it.")
     return False
 
 
