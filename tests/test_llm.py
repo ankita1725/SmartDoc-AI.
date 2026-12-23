@@ -54,13 +54,13 @@ def test_empty_reply_is_an_error() -> None:
 
 
 @pytest.mark.parametrize("error,fragment", [
-    (anthropic.AuthenticationError("x", response=_resp(401), body=None), "key was rejected"),
+    (anthropic.AuthenticationError("invalid x-api-key", response=_resp(401), body=None), "rejected the API key.*invalid x-api-key"),
     (anthropic.PermissionDeniedError("x", response=_resp(403), body=None), "not allowed"),
     (anthropic.NotFoundError("x", response=_resp(404), body=None), "was not found"),
     (anthropic.RateLimitError("x", response=_resp(429), body=None), "rate limit"),
     (anthropic.APITimeoutError(request=REQ), "timed out"),
     (anthropic.APIConnectionError(request=REQ), "Could not reach"),
-    (anthropic.InternalServerError("x", response=_resp(500), body=None), "status 500"),
+    (anthropic.InternalServerError("overloaded", response=_resp(500), body=None), "status 500.*overloaded"),
 ])
 def test_api_errors_become_readable_messages(error, fragment) -> None:
     with pytest.raises(LLMError, match=fragment):
@@ -83,3 +83,28 @@ def test_key_comes_from_the_environment_and_is_never_in_errors(monkeypatch) -> N
     with pytest.raises(LLMError) as ei:
         llm.complete("s", "u", 5)
     assert "sk-secret-123" not in str(ei.value)
+
+
+def test_no_credits_is_explained_plainly() -> None:
+    err = anthropic.BadRequestError("Your credit balance is too low to access the Anthropic API.",
+                                    response=_resp(400), body=None)
+    with pytest.raises(LLMError, match="no API credits"):
+        ClaudeLLM("sk-ant-x", client=FakeClient(error=err)).complete("s", "u", 5)
+
+
+def test_other_400_errors_show_the_apis_reason_with_the_key_removed() -> None:
+    err = anthropic.BadRequestError("bad request for key sk-ant-SECRET", response=_resp(400), body=None)
+    with pytest.raises(LLMError) as ei:
+        ClaudeLLM("sk-ant-SECRET", client=FakeClient(error=err)).complete("s", "u", 5)
+    assert "status 400" in str(ei.value) and "sk-ant-SECRET" not in str(ei.value) and "[key]" in str(ei.value)
+
+
+def test_key_shape_check_and_check_key() -> None:
+    from core.llm import check_key, looks_like_anthropic_key
+
+    assert looks_like_anthropic_key("  sk-ant-api03-abc ") and not looks_like_anthropic_key("sk-proj-abc")
+    c = FakeClient(_msg(("text", "OK")))
+    check_key(ClaudeLLM(None, client=c))
+    assert c.calls[0]["max_tokens"] == 5
+    with pytest.raises(LLMError):
+        check_key(ClaudeLLM(None, client=FakeClient(error=anthropic.AuthenticationError("x", response=_resp(401), body=None))))

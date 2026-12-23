@@ -104,10 +104,21 @@ def render_sidebar(history: History) -> None:
 
     st.sidebar.text_input("Anthropic API key", type="password", key="api_key",
                           help="Used only in this browser session to call Claude. It is never saved.")
-    if get_llm() is None:
+    typed = (st.session_state.get("api_key") or "").strip()
+    if typed and not llm_mod.looks_like_anthropic_key(typed):
+        st.sidebar.warning("This does not look like an Anthropic API key. Anthropic keys start with sk-ant-.")
+    llm = get_llm()
+    if llm is None:
         st.sidebar.caption("Without a key you can still search the document and see its dates and amounts.")
     else:
         st.sidebar.caption(f"Model: {config.DEFAULT_MODEL}")
+        if st.sidebar.button("Check key", key="check_key", help="Sends one tiny request to confirm the key works."):
+            try:
+                llm_mod.check_key(llm)
+            except LLMError as exc:
+                st.sidebar.error(str(exc))
+            else:
+                st.sidebar.success("The key works.")
     if is_hosted():
         st.sidebar.caption("Public demo: your documents stay in this session only and vanish when you close the tab.")
 

@@ -201,3 +201,26 @@ def test_public_host_isolates_visitors_and_ignores_the_owners_key(tmp_path, monk
     second = AppTest.from_file(APP, default_timeout=60).run()  # another visitor
     assert second.title[0].value == "Ask your PDF anything"
     assert not (tmp_path / "shared.db").exists()
+
+
+def test_wrong_looking_key_is_flagged_and_check_key_reports_the_reason(stored, monkeypatch) -> None:
+    class Rejecting(FakeLLM):
+        def complete(self, system, user, max_tokens):
+            raise LLMError("Anthropic rejected the API key. Reason given: invalid x-api-key")
+
+    monkeypatch.setattr("core.llm.make_llm", lambda key=None, model=None: Rejecting())
+    at = run(None)
+    at.sidebar.text_input(key="api_key").set_value("sk-proj-not-anthropic").run()
+    assert any("does not look like an Anthropic API key" in w.value for w in at.sidebar.warning)
+    at.sidebar.button(key="check_key").click().run()
+    ok(at)
+    assert any("invalid x-api-key" in e.value for e in at.sidebar.error)
+
+
+def test_check_key_success_message(stored, fake) -> None:
+    fake.reply = "OK"
+    at = run(None)
+    at.sidebar.text_input(key="api_key").set_value("sk-ant-test").run()
+    assert not at.sidebar.warning
+    at.sidebar.button(key="check_key").click().run()
+    assert any("key works" in s.value for s in at.sidebar.success)
