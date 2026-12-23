@@ -53,9 +53,15 @@ Code layout: `core/pdf_loader.py`, `chunking.py`, `embeddings.py`, `vector_store
 
 * The API key is used only for the current browser session and is never written to disk or logged.
 * When you use AI features, the relevant document text is sent to Anthropic's API.
+* Optional access password: set `SMARTDOC_PASSWORD` and the app shows only a password box until it is entered.
+  On a public host, the host owner's `ANTHROPIC_API_KEY` is used only after that password is entered (so
+  only people you give the password to spend your credits). Without the password setting, visitors paste
+  their own key. On Streamlit Community Cloud set both in the app's **Settings > Secrets**:
+  `ANTHROPIC_API_KEY = "sk-ant-..."` and `SMARTDOC_PASSWORD = "your-password"`.
+  This is a single shared password with a one-second delay per wrong guess, not user accounts.
 * Documents are stored in `data/smartdoc.db` on your machine (unencrypted, git-ignored). On a public
   `*.streamlit.app` host, each visitor's documents stay in memory for their session only, and the host
-  owner's `ANTHROPIC_API_KEY` is **not** used for visitors; they paste their own.
+  owner's `ANTHROPIC_API_KEY` is **not** used for visitors unless an access password is set and entered; otherwise they paste their own.
 
 ## Status and limitations (read before you rely on it)
 

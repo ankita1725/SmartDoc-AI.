@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hmac
 import os
+import time
 
 import pandas as pd
 import streamlit as st
@@ -54,11 +56,52 @@ def get_history() -> History:
     return _shared_history(resolve_db_path())
 
 
+def _secret(name: str) -> str:
+    """A setting from the environment or Streamlit's secrets (empty when unset)."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    try:
+        return str(st.secrets.get(name, "") or "").strip()
+    except Exception:  # no secrets file
+        return ""
+
+
+def password_required() -> bool:
+    return bool(_secret(config.PASSWORD_ENV))
+
+
+def owner_key_allowed() -> bool:
+    """The host owner's key may be used locally, or on a public host only behind the access password."""
+    if not is_hosted():
+        return True
+    return password_required() and bool(st.session_state.get("unlocked"))
+
+
+def password_gate() -> bool:
+    """True when the app may be shown. With SMARTDOC_PASSWORD set, nothing else loads until it is entered."""
+    required = _secret(config.PASSWORD_ENV)
+    if not required or st.session_state.get("unlocked"):
+        return True
+    st.title("SmartDoc AI")
+    st.write("Enter the access password to continue.")
+    with st.form("unlock_form"):
+        entered = st.text_input("Password", type="password", key="unlock_password")
+        submitted = st.form_submit_button("Unlock", key="unlock_submit")
+    if submitted:
+        if hmac.compare_digest(entered.encode(), required.encode()):
+            st.session_state["unlocked"] = True
+            st.rerun()
+        time.sleep(1)  # slow down guessing
+        st.error("That password is not correct.")
+    return False
+
+
 def get_llm():
-    """A Claude client when a key is available, else None. The key lives only in this session."""
+    """A Claude client when a key is available, else None. A pasted key lives only in this session."""
     key = (st.session_state.get("api_key") or "").strip()
-    if not key and not is_hosted():  # never spend the host owner's key on anonymous visitors
-        key = os.environ.get(config.API_KEY_ENV, "").strip()
+    if not key and owner_key_allowed():
+        key = _secret(config.API_KEY_ENV)
     if not key:
         return None
     cached = st.session_state.get("_llm")
@@ -111,7 +154,9 @@ def render_sidebar(history: History) -> None:
     if llm is None:
         st.sidebar.caption("Without a key you can still search the document and see its dates and amounts.")
     else:
-        st.sidebar.caption(f"Model: {config.DEFAULT_MODEL}")
+        using_builtin = not typed
+        st.sidebar.caption(f"Model: {config.DEFAULT_MODEL}" + (". Using the app's built-in key; paste your own to override."
+                                                                if using_builtin else ""))
         if st.sidebar.button("Check key", key="check_key", help="Sends one tiny request to confirm the key works."):
             try:
                 llm_mod.check_key(llm)
@@ -280,6 +325,8 @@ def render_document(doc: OpenDocument, history: History) -> None:
 
 
 def main() -> None:
+    if not password_gate():
+        return
     history = get_history()
     render_sidebar(history)
     doc_id = st.session_state.get("doc_choice")

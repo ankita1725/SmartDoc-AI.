@@ -224,3 +224,58 @@ def test_check_key_success_message(stored, fake) -> None:
     assert not at.sidebar.warning
     at.sidebar.button(key="check_key").click().run()
     assert any("key works" in s.value for s in at.sidebar.success)
+
+
+# ---------------------------------------------------------------------------
+# Optional access password
+# ---------------------------------------------------------------------------
+def _unlock(at: AppTest, password: str) -> AppTest:
+    at.text_input(key="unlock_password").set_value(password)
+    at.button(key="unlock_submit").click().run()
+    return at
+
+
+def test_without_a_password_setting_nothing_is_gated(stored) -> None:
+    at = run(None)
+    assert at.title[0].value == "report.pdf" and "unlocked" not in at.session_state
+
+
+def test_password_gate_hides_everything_until_the_right_password(stored, monkeypatch) -> None:
+    monkeypatch.setenv("SMARTDOC_PASSWORD", "open-sesame")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    at = run(None)
+    ok(at)
+    assert at.title[0].value == "SmartDoc AI" and not at.tabs and not at.sidebar.text_input
+    _unlock(at, "wrong")
+    assert any("not correct" in e.value for e in at.error) and not at.tabs
+    _unlock(at, "open-sesame")
+    ok(at)
+    assert at.title[0].value == "report.pdf" and [t.label for t in at.tabs][0] == "Ask"
+    assert at.session_state["unlocked"] is True
+
+
+def test_public_host_uses_the_owner_key_only_after_the_password(tmp_path, monkeypatch, sample_pdf) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-owner")
+    monkeypatch.setenv("SMARTDOC_PASSWORD", "pw")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    _hosted(monkeypatch, tmp_path)
+    made = []
+    monkeypatch.setattr("core.llm.make_llm", lambda key=None, model=None: made.append(key) or FakeLLM("ok [1]"))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert made == []  # locked: no model client, no key use
+    _unlock(at, "pw")
+    at.sidebar.file_uploader[0].upload("mine.pdf", sample_pdf, "application/pdf").run()
+    ok(at)
+    assert not at.button(key="gen_notes_1").disabled and made == ["sk-ant-owner"]
+    assert any("built-in key" in c.value for c in at.sidebar.caption)
+    at.sidebar.text_input(key="api_key").set_value("sk-ant-visitor").run()
+    assert made[-1] == "sk-ant-visitor"  # a pasted key overrides the built-in one
+
+
+def test_public_host_with_a_key_but_no_password_never_uses_the_owner_key(tmp_path, monkeypatch, sample_pdf) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-owner")
+    monkeypatch.delenv("SMARTDOC_PASSWORD", raising=False)
+    _hosted(monkeypatch, tmp_path)
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.file_uploader[0].upload("mine.pdf", sample_pdf, "application/pdf").run()
+    assert at.button(key="gen_notes_1").disabled

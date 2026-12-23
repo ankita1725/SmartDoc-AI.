@@ -25,6 +25,7 @@ MIN_RELEVANCE: float = 0.08
 # --- Language model -----------------------------------------------------------------------------
 DEFAULT_MODEL: str = os.environ.get("SMARTDOC_MODEL", "claude-sonnet-5-5")
 API_KEY_ENV: str = "ANTHROPIC_API_KEY"
+PASSWORD_ENV: str = "SMARTDOC_PASSWORD"  # optional access password; also unlocks the owner's key on a public host
 ANSWER_MAX_TOKENS: int = 900
 SUMMARY_MAX_TOKENS: int = 1200
 NOTES_MAX_TOKENS: int = 1800
