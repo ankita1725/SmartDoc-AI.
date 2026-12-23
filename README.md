@@ -53,7 +53,14 @@ Code layout: `core/pdf_loader.py`, `chunking.py`, `embeddings.py`, `vector_store
 
 * The API key is used only for the current browser session and is never written to disk or logged.
 * When you use AI features, the relevant document text is sent to Anthropic's API.
-* Optional access password: set `SMARTDOC_PASSWORD` and the app shows only a password box until it is entered.
+* **Login:** the first time the app opens it asks you to create a password and shows a one-time recovery code.
+  After that it asks for the password at the start of every session. "Forgot password?" resets it with the
+  recovery code (a new code is issued). Only salted scrypt hashes are stored (`data/auth.db`); five wrong
+  guesses lock the app for a minute. There is no e-mail reset. Turn the login off with `SMARTDOC_LOGIN=0` or
+  `REQUIRE_LOGIN = False` in `config.py`. If you lose both the password and the code, delete `data/auth.db`.
+  **On a public host this is only a speed bump:** the first visitor after the app starts creates the password,
+  and a restart wipes it. It therefore never unlocks the owner's API key; only the secret below does.
+* Optional access password for deployments: set `SMARTDOC_PASSWORD` and the app shows only a password box until it is entered.
   On a public host, the host owner's `ANTHROPIC_API_KEY` is used only after that password is entered (so
   only people you give the password to spend your credits). Without the password setting, visitors paste
   their own key. On Streamlit Community Cloud set both in the app's **Settings > Secrets**:

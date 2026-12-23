@@ -11,6 +11,7 @@ import streamlit as st
 
 import config
 from core import llm as llm_mod
+from core.auth import AuthError, AuthStore
 from core.history import History, resolve_db_path
 from core.hosting import host_is_public
 from core.llm import LLMError
@@ -78,11 +79,22 @@ def owner_key_allowed() -> bool:
     return password_required() and bool(st.session_state.get("unlocked"))
 
 
-def password_gate() -> bool:
-    """True when the app may be shown. With SMARTDOC_PASSWORD set, nothing else loads until it is entered."""
-    required = _secret(config.PASSWORD_ENV)
-    if not required or st.session_state.get("unlocked"):
-        return True
+def login_enabled() -> bool:
+    """Whether the app asks for a password first. SMARTDOC_LOGIN=0 or 1 overrides config.REQUIRE_LOGIN."""
+    value = _secret("SMARTDOC_LOGIN").lower()
+    return value in {"1", "true", "yes", "on"} if value else config.REQUIRE_LOGIN
+
+
+@st.cache_resource(show_spinner=False)
+def _auth_store(path: str) -> AuthStore:
+    return AuthStore(path)
+
+
+def get_auth() -> AuthStore:
+    return _auth_store(str(os.environ.get("SMARTDOC_AUTH_PATH") or config.DEFAULT_AUTH_PATH))
+
+
+def _env_password_gate(required: str) -> bool:
     st.title("SmartDoc AI")
     st.write("Enter the access password to continue.")
     with st.form("unlock_form"):
@@ -95,6 +107,95 @@ def password_gate() -> bool:
         time.sleep(1)  # slow down guessing
         st.error("That password is not correct.")
     return False
+
+
+def _show_recovery_code(code: str) -> None:
+    st.subheader("Save your recovery code")
+    st.write("This code is the only way to reset your password if you forget it. It is shown once and "
+             "is not stored, so copy it somewhere safe now.")
+    st.code(code, language=None)
+    saved = st.checkbox("I have saved this code", key="recovery_saved")
+    if st.button("Continue", key="recovery_continue", disabled=not saved):
+        st.session_state.pop("new_recovery_code", None)
+        st.session_state["unlocked"] = True
+        st.rerun()
+
+
+def _app_login() -> bool:
+    """First visit: create a password and get a recovery code. After that: log in, or reset with the code."""
+    auth = get_auth()
+    st.title("SmartDoc AI")
+    pending = st.session_state.get("new_recovery_code")
+    if pending:
+        _show_recovery_code(pending)
+        return False
+    if not auth.is_set():
+        st.subheader("Create a password")
+        st.caption(f"At least {auth_min_chars()} characters. You will be asked for it every time you open the app.")
+        with st.form("create_form"):
+            pw = st.text_input("New password", type="password", key="create_password")
+            again = st.text_input("Repeat the password", type="password", key="create_password2")
+            submitted = st.form_submit_button("Create password", key="create_submit")
+        if submitted:
+            if pw != again:
+                st.error("The two passwords are not the same.")
+            else:
+                try:
+                    st.session_state["new_recovery_code"] = auth.set_password(pw)
+                except AuthError as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
+        return False
+    st.subheader("Log in")
+    with st.form("login_form"):
+        pw = st.text_input("Password", type="password", key="login_password")
+        submitted = st.form_submit_button("Log in", key="login_submit")
+    if submitted:
+        try:
+            ok = auth.verify(pw)
+        except AuthError as exc:
+            st.error(str(exc))
+        else:
+            if ok:
+                st.session_state["unlocked"] = True
+                st.rerun()
+            st.error("That password is not correct.")
+    with st.expander("Forgot password?"):
+        st.caption("Enter the recovery code you saved when you created the password, then choose a new password.")
+        with st.form("reset_form"):
+            code = st.text_input("Recovery code", key="reset_code")
+            new = st.text_input("New password", type="password", key="reset_password")
+            again = st.text_input("Repeat the new password", type="password", key="reset_password2")
+            reset = st.form_submit_button("Reset password", key="reset_submit")
+        if reset:
+            if new != again:
+                st.error("The two passwords are not the same.")
+            else:
+                try:
+                    st.session_state["new_recovery_code"] = auth.reset_with_recovery(code, new)
+                except AuthError as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
+    return False
+
+
+def auth_min_chars() -> int:
+    from core.auth import MIN_PASSWORD_CHARS
+    return MIN_PASSWORD_CHARS
+
+
+def password_gate() -> bool:
+    """True when the app may be shown. A SMARTDOC_PASSWORD secret wins over the in-app password."""
+    if st.session_state.get("unlocked"):
+        return True
+    required = _secret(config.PASSWORD_ENV)
+    if required:
+        return _env_password_gate(required)
+    if login_enabled():
+        return _app_login()
+    return True
 
 
 def get_llm():
@@ -125,6 +226,9 @@ def get_open_document(history: History, doc_id: int) -> OpenDocument:
 def render_sidebar(history: History) -> None:
     st.sidebar.title("SmartDoc AI")
     st.sidebar.caption("Ask questions about a PDF. Answers come only from the document.")
+    if st.session_state.get("unlocked") and st.sidebar.button("Log out", key="logout"):
+        st.session_state.pop("unlocked", None)
+        st.rerun()
 
     upload = st.sidebar.file_uploader("Upload a PDF", type=["pdf"], key="uploader")
     if upload is not None and st.session_state.get("_last_upload") != upload.file_id:

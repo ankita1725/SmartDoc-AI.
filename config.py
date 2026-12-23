@@ -43,5 +43,8 @@ NOT_FOUND_MESSAGE: str = "I could not find this in the uploaded document."
 
 # --- Storage ------------------------------------------------------------------------------------
 DB_ENV: str = "SMARTDOC_DB_PATH"
+DEFAULT_AUTH_PATH: Path = BASE_DIR / "data" / "auth.db"
+# Ask for a password before showing the app. Override with the SMARTDOC_LOGIN environment variable (0 or 1).
+REQUIRE_LOGIN: bool = True
 DEFAULT_DB_PATH: Path = BASE_DIR / "data" / "smartdoc.db"
 PUBLIC_HOST_SUFFIXES: tuple[str, ...] = (".streamlit.app",)

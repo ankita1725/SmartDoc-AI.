@@ -16,6 +16,14 @@ from tests.conftest import FakeLLM, make_pdf
 APP = str(Path(__file__).resolve().parents[1] / "app.py")
 
 
+@pytest.fixture(autouse=True)
+def _no_login_by_default(tmp_path, monkeypatch) -> None:
+    """Most tests are about the app itself; the login tests switch it on."""
+    monkeypatch.setenv("SMARTDOC_LOGIN", "0")
+    monkeypatch.setenv("SMARTDOC_AUTH_PATH", str(tmp_path / "auth.db"))
+    monkeypatch.delenv("SMARTDOC_PASSWORD", raising=False)
+
+
 @pytest.fixture()
 def db_path(tmp_path, monkeypatch) -> Path:
     path = tmp_path / "app.db"
@@ -279,3 +287,113 @@ def test_public_host_with_a_key_but_no_password_never_uses_the_owner_key(tmp_pat
     at = AppTest.from_file(APP, default_timeout=60).run()
     at.sidebar.file_uploader[0].upload("mine.pdf", sample_pdf, "application/pdf").run()
     assert at.button(key="gen_notes_1").disabled
+
+
+# ---------------------------------------------------------------------------
+# In-app login: create a password, recovery code, log in, forgot password, log out
+# ---------------------------------------------------------------------------
+def _form(at: AppTest, **fields) -> None:
+    for key, value in fields.items():
+        at.text_input(key=key).set_value(value)
+
+
+def _create(at: AppTest, pw: str = "my password 1") -> str:
+    _form(at, create_password=pw, create_password2=pw)
+    at.button(key="create_submit").click().run()
+    return at.code[0].value
+
+
+def test_login_flow_create_password_recovery_code_then_app(stored, monkeypatch) -> None:
+    monkeypatch.setenv("SMARTDOC_LOGIN", "1")
+    at = run(None)
+    ok(at)
+    assert at.subheader[0].value == "Create a password" and not at.tabs
+    _form(at, create_password="my password 1", create_password2="different one")
+    at.button(key="create_submit").click().run()
+    assert any("not the same" in e.value for e in at.error)
+    _form(at, create_password="short", create_password2="short")
+    at.button(key="create_submit").click().run()
+    assert any("at least 8" in e.value for e in at.error)
+    code = _create(at)
+    assert len(code) == 19 and at.subheader[0].value == "Save your recovery code" and not at.tabs
+    assert at.button(key="recovery_continue").disabled
+    at.checkbox(key="recovery_saved").check().run()
+    at.button(key="recovery_continue").click().run()
+    ok(at)
+    assert at.title[0].value == "report.pdf" and at.session_state["unlocked"] is True
+
+
+def _set_up(monkeypatch) -> tuple[str, str]:
+    from core.auth import AuthStore
+    import os
+    s = AuthStore(os.environ["SMARTDOC_AUTH_PATH"])
+    code = s.set_password("my password 1")
+    s.close()
+    monkeypatch.setenv("SMARTDOC_LOGIN", "1")
+    return "my password 1", code
+
+
+def test_returning_visitor_must_log_in_wrong_password_is_refused(stored, monkeypatch) -> None:
+    pw, _ = _set_up(monkeypatch)
+    at = run(None)
+    assert at.subheader[0].value == "Log in" and not at.tabs
+    _form(at, login_password="not it at all")
+    at.button(key="login_submit").click().run()
+    assert any("not correct" in e.value for e in at.error) and not at.tabs
+    _form(at, login_password=pw)
+    at.button(key="login_submit").click().run()
+    ok(at)
+    assert at.title[0].value == "report.pdf"
+
+
+def test_five_wrong_logins_lock_the_screen(stored, monkeypatch) -> None:
+    pw, _ = _set_up(monkeypatch)
+    at = run(None)
+    for _ in range(5):
+        _form(at, login_password="wrong wrong")
+        at.button(key="login_submit").click().run()
+    _form(at, login_password=pw)
+    at.button(key="login_submit").click().run()
+    assert any("Too many wrong attempts" in e.value for e in at.error) and not at.tabs
+
+
+def test_forgot_password_with_recovery_code(stored, monkeypatch) -> None:
+    _, code = _set_up(monkeypatch)
+    at = run(None)
+    _form(at, reset_code="AAAA-BBBB-CCCC-DDDD", reset_password="brand new pw 2", reset_password2="brand new pw 2")
+    at.button(key="reset_submit").click().run()
+    assert any("recovery code is not correct" in e.value for e in at.error)
+    _form(at, reset_code=code, reset_password="brand new pw 2", reset_password2="brand new pw 2")
+    at.button(key="reset_submit").click().run()
+    new_code = at.code[0].value
+    assert new_code != code and at.subheader[0].value == "Save your recovery code"
+    at.checkbox(key="recovery_saved").check().run()
+    at.button(key="recovery_continue").click().run()
+    assert at.title[0].value == "report.pdf"
+    # log out, then the old password is dead and the new one works
+    at.sidebar.button(key="logout").click().run()
+    assert at.subheader[0].value == "Log in"
+    _form(at, login_password="my password 1")
+    at.button(key="login_submit").click().run()
+    assert not at.tabs
+    _form(at, login_password="brand new pw 2")
+    at.button(key="login_submit").click().run()
+    assert at.title[0].value == "report.pdf"
+
+
+def test_the_in_app_password_never_unlocks_the_owners_key_on_a_public_host(tmp_path, monkeypatch, sample_pdf) -> None:
+    """Anyone could claim an in-app password after a restart, so only the SMARTDOC_PASSWORD secret unlocks the key."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-owner")
+    monkeypatch.setenv("SMARTDOC_LOGIN", "1")
+    _hosted(monkeypatch, tmp_path)
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    _create(at)
+    at.checkbox(key="recovery_saved").check().run()
+    at.button(key="recovery_continue").click().run()
+    at.sidebar.file_uploader[0].upload("mine.pdf", sample_pdf, "application/pdf").run()
+    ok(at)
+    assert at.button(key="gen_notes_1").disabled
+
+
+def test_login_can_be_switched_off(stored) -> None:
+    assert run(None).title[0].value == "report.pdf"  # SMARTDOC_LOGIN=0 from the autouse fixture
